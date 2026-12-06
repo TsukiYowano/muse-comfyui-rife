@@ -18,3 +18,4 @@ RUN git clone https://github.com/mav-rik/facerestore_cf /comfyui/custom_nodes/fa
 
 COPY diag_import.py /tmp/diag_import.py
 RUN /comfyui/.venv/bin/python /tmp/diag_import.py || true
+RUN cd /comfyui && timeout 240 .venv/bin/python main.py --cpu --quick-test-for-ci > /tmp/ci_test.log 2>&1; grep -i -B2 -A12 "facerestore" /tmp/ci_test.log || tail -30 /tmp/ci_test.log
