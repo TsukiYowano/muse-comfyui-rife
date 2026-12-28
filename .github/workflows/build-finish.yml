@@ -27,4 +27,4 @@ jobs:
         with:
           context: ./finish
           push: true
-          tags: ghcr.io/${{ github.repository }}:finish
+          tags: ghcr.io/tsukiyowano/muse-comfyui-rife:finish
