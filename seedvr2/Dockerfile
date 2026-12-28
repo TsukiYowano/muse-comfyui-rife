@@ -17,6 +17,10 @@ RUN git clone https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler /comfyui/cus
 # Fail the build loudly if the launch venv (/opt/venv) cannot import the pack's deps.
 RUN /opt/venv/bin/python -c "import omegaconf, diffusers, peft, gguf, rotary_embedding_torch, cv2, einops, psutil; print('seedvr2 deps OK in /opt/venv')"
 
+# The pack discovers models only in {ComfyUI models_dir}/SEEDVR2. Point that at
+# the network volume, where the DiT/VAE files live (models/SEEDVR2/...).
+RUN rm -rf /comfyui/models/SEEDVR2 && ln -s /runpod-volume/models/SEEDVR2 /comfyui/models/SEEDVR2
+
 COPY diag_import.py /tmp/diag_import.py
 RUN /comfyui/.venv/bin/python /tmp/diag_import.py || true
 RUN cd /comfyui && timeout 240 .venv/bin/python main.py --cpu --quick-test-for-ci > /tmp/ci_test.log 2>&1; grep -i -B2 -A12 "seedvr2" /tmp/ci_test.log || tail -30 /tmp/ci_test.log
