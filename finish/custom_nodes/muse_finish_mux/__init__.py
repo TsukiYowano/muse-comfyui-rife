@@ -5,6 +5,9 @@ Muxes a finished video with voice + SE following the proven local recipe:
     or trimmed so its length matches the voice.
   * SE sits in the centre at -14 dB (relative to the source file level),
     trimmed to its first audible hit and looped to cover the full length.
+    Multiple SEs can be layered: the "se" input accepts a single name, a
+    comma-separated list of names, or a list; each SE is trimmed/looped
+    the same way and added at -14 dB (simple addition, no dynamics).
   * Each voice is gain-adjusted so its peak lands at -4 dBFS.
   * Pair mode: voice 1 -> left channel, voice 2 -> right channel delayed
     +0.7 s, SE centred. Mixing is simple addition (amerge + pan), NOT amix
@@ -144,7 +147,45 @@ def _to_stereo(chain_in, label, path, gain_db, pan_expr=None, delay_ms=0):
     return ",".join(steps) + f"[{label}]"
 
 
-def run_mux(video_path, voice_path, voice2_path, se_path, mode, out_path):
+def _parse_se_paths(se_value):
+    """Normalise the node's "se" input to a list of SE file paths.
+
+    Accepts: "" / "none" (no SE), a single SE name ("piston_slow"), a
+    comma-separated string ("piston_slow,wet_squelch"), or a list of
+    names. Names are SE_FILES keys; a bare filename from SE_FILES values
+    (e.g. "piston_slow.wav") is also accepted. Duplicates are dropped,
+    order preserved. Raises RuntimeError on unknown names or files.
+    """
+    if se_value is None:
+        return []
+    if isinstance(se_value, (list, tuple)):
+        paths = []
+        for v in se_value:
+            paths.extend(_parse_se_paths(v))
+        return list(dict.fromkeys(paths))
+    paths = []
+    seen = set()
+    for name in str(se_value).split(","):
+        name = name.strip()
+        if not name or name.lower() == "none":
+            continue
+        fname = SE_FILES.get(name)
+        if fname is None and name in SE_FILES.values():
+            fname = name
+        if fname is None:
+            raise RuntimeError(
+                f"unknown SE '{name}' (known: {', '.join(sorted(SE_FILES))})")
+        if fname in seen:
+            continue
+        seen.add(fname)
+        p = os.path.join(SE_DIR, fname)
+        if not os.path.exists(p):
+            raise RuntimeError(f"SE file not found on volume: {p}")
+        paths.append(p)
+    return paths
+
+
+def run_mux(video_path, voice_path, voice2_path, se_paths, mode, out_path):
     """Execute the mux. Returns out_path. Raises RuntimeError on failure."""
     vd = _probe_duration(video_path)
     v1d = _probe_duration(voice_path) if voice_path else 0.0
@@ -185,10 +226,10 @@ def run_mux(video_path, voice_path, voice2_path, se_path, mode, out_path):
         inputs.append((next_idx, voice2_path, "vr", gain, "c0=0*c0|c1=c0",
                        PAIR_RIGHT_DELAY_MS))
         next_idx += 1
-    se_idx = None
-    if se_path:
-        se_idx = next_idx
-        cmd += ["-stream_loop", "-1", "-i", se_path]
+    se_inputs = []  # (ffmpeg input index, path), one per SE, each looped
+    for p in se_paths:
+        cmd += ["-stream_loop", "-1", "-i", p]
+        se_inputs.append((next_idx, p))
         next_idx += 1
 
     filters = []
@@ -196,17 +237,18 @@ def run_mux(video_path, voice_path, voice2_path, se_path, mode, out_path):
     for idx, path, label, gain, pan_expr, delay in inputs:
         filters.append(_to_stereo(f"[{idx}:a]", label, path, gain, pan_expr, delay))
         labels.append(label)
-    if se_path:
-        skip = _first_hit(se_path)
-        steps = [f"[{se_idx}:a]aresample={SAMPLE_RATE}"]
-        if _probe_channels(se_path) < 2:
+    for i, (idx, p) in enumerate(se_inputs):
+        label = f"se{i}"
+        skip = _first_hit(p)
+        steps = [f"[{idx}:a]aresample={SAMPLE_RATE}"]
+        if _probe_channels(p) < 2:
             steps.append("pan=stereo|c0=c0|c1=c0")
         if skip > 0.05:
             steps.append(f"atrim=start={skip:.3f},asetpts=PTS-STARTPTS")
         steps.append(f"volume={SE_GAIN_DB:.2f}dB")
         steps.append("aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo")
-        filters.append(",".join(steps) + "[se]")
-        labels.append("se")
+        filters.append(",".join(steps) + f"[{label}]")
+        labels.append(label)
 
     if labels:
         if len(labels) == 1:
@@ -248,7 +290,8 @@ class MuseFinishMux:
                 "video_file": ("STRING", {"default": "input.mp4"}),
                 "voice_file": ("STRING", {"default": ""}),
                 "voice2_file": ("STRING", {"default": ""}),
-                "se": (list(SE_FILES.keys()), {"default": "none"}),
+                "se": ("STRING", {"default": "",
+                                  "placeholder": "piston_slow,wet_squelch"}),
                 "mode": (["auto", "solo", "pair"], {"default": "auto"}),
                 "output_prefix": ("STRING", {"default": "muse_finish"}),
             }
@@ -272,16 +315,13 @@ class MuseFinishMux:
         for p, n in ((voice_path, voice_file), (voice2_path, voice2_file)):
             if p and not os.path.exists(p):
                 raise RuntimeError(f"audio file not found: {n}")
-        se_name = SE_FILES.get(se)
-        se_path = os.path.join(SE_DIR, se_name) if se_name else None
-        if se_path and not os.path.exists(se_path):
-            raise RuntimeError(f"SE file not found on volume: {se_path}")
+        se_paths = _parse_se_paths(se)
 
         out_dir = _output_dir()
         os.makedirs(out_dir, exist_ok=True)
         out_name = f"{output_prefix}_{int(time.time())}.mp4"
         out_path = os.path.join(out_dir, out_name)
-        run_mux(video_path, voice_path, voice2_path, se_path, mode, out_path)
+        run_mux(video_path, voice_path, voice2_path, se_paths, mode, out_path)
         return {"ui": {"images": [
             {"filename": out_name, "subfolder": "", "type": "output"}]}}
 
