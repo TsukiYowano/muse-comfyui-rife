@@ -89,6 +89,9 @@ def _probe_channels(path):
          "-show_entries", "stream=channels", "-of", "csv=p=0", path],
         capture_output=True, text=True)
     txt = out.stdout.strip()
+    if txt:
+        # ffprobe csv output may carry trailing separators (e.g. "2,")
+        txt = txt.splitlines()[0].split(",")[0].strip()
     return int(txt) if txt else 1
 
 
